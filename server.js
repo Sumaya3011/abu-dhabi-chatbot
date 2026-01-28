@@ -1,123 +1,137 @@
+// server.js  (simple tool-calling backend)
+
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import OpenAI from 'openai';
 
 const app = express();
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const port = process.env.PORT || 3000;
 
-app.use(cors());            // allow calls from GEE Code Editor
-app.use(express.json());    // parse JSON body
+// CORS + JSON
+app.use(cors());
+app.use(express.json());
 
-// ---- Tools (functions) the model can choose ----
-const tools = [
-  {
-    type: "function",
-    name: "set_years",
-    description: "Change Year A and Year B in the Abu Dhabi Dynamic World viewer.",
-    parameters: {
-      type: "object",
-      properties: {
-        yearA: {
-          type: "integer",
-          description: "Year A between 2020 and 2024.",
-          enum: [2020, 2021, 2022, 2023, 2024]
-        },
-        yearB: {
-          type: "integer",
-          description: "Year B between 2020 and 2024.",
-          enum: [2020, 2021, 2022, 2023, 2024]
-        }
-      },
-      required: ["yearA", "yearB"]
-    }
-  },
-  {
-    type: "function",
-    name: "export_timelapse",
-    description: "Export a timelapse video between two years, using the existing exportVideoRange function in GEE.",
-    parameters: {
-      type: "object",
-      properties: {
-        startYear: {
-          type: "integer",
-          description: "Start year between 2020 and 2024.",
-          enum: [2020, 2021, 2022, 2023, 2024]
-        },
-        endYear: {
-          type: "integer",
-          description: "End year between 2020 and 2024.",
-          enum: [2020, 2021, 2022, 2023, 2024]
-        }
-      },
-      required: ["startYear", "endYear"]
-    }
-  }
-];
-
-// ---- Chat endpoint ----
-app.post('/chat', async (req, res) => {
-  const userMessage = req.body.message || '';
-
-  try {
-    const input = [
-      {
-        role: "system",
-        content: `
-You are a chatbot that controls a Google Earth Engine app for Dynamic World
-over Abu Dhabi (years 2020–2024). When the user asks for a map change or
-video export, you should call one of these functions:
-
-1) set_years(yearA, yearB)  -> to change Year A and Year B in the app.
-2) export_timelapse(startYear, endYear) -> to start an exportVideoRange in the app.
-
-Only use years 2020, 2021, 2022, 2023 or 2024.
-If the user only asks a question (not a change), reply with normal text.
-        `.trim()
-      },
-      { role: "user", content: userMessage }
-    ];
-
-    const response = await openai.responses.create({
-      model: "gpt-4.1-mini",   // or gpt-4.1 if allowed
-      tools,
-      input
-    });
-
-    // Try to find a tool (function) call in the output
-    const toolCall = response.output.find(item => item.type === "function_call");
-
-    if (toolCall) {
-      // Return tool name + parsed arguments to the frontend (GEE)
-      return res.json({
-        type: "tool_call",
-        name: toolCall.name,
-        arguments: JSON.parse(toolCall.arguments || "{}")
-      });
-    }
-
-    // If no tool call, just send text
-    const text = response.output_text || "I could not decide on a function.";
-    return res.json({
-      type: "text",
-      content: text
-    });
-
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({
-      error: "Error calling OpenAI",
-      details: err.message
-    });
-  }
+// OpenAI client
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
 
-// Small health-check
+// Simple home page – Render shows this
 app.get('/', (req, res) => {
   res.send('Abu Dhabi GEE chatbot server is running.');
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log('Server listening on port', PORT);
+// --------- CHAT ENDPOINT ---------
+app.post('/chat', async (req, res) => {
+  try {
+    const userMessage = (req.body && req.body.message) || '';
+
+    console.log('User message:', userMessage);
+
+    // Ask OpenAI, giving it two tools it can call
+    const completion = await openai.chat.completions.create({
+      model: 'gpt-4.1-mini',       // or 'gpt-4.1' if you like
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You are a chatbot for a Dynamic World map of Abu Dhabi. ' +
+            'You MUST usually respond by calling one of these tools: ' +
+            '`set_years` or `export_timelapse`. ' +
+            'Use set_years when the user wants to compare two years. ' +
+            'Use export_timelapse when they want a video or timelapse. ' +
+            'Only send a normal text answer if no tool makes sense.',
+        },
+        { role: 'user', content: userMessage },
+      ],
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'set_years',
+            description:
+              'Choose Year A and Year B for the Abu Dhabi Dynamic World map.',
+            parameters: {
+              type: 'object',
+              properties: {
+                yearA: {
+                  type: 'integer',
+                  description: 'First year (between 2020 and 2024).',
+                },
+                yearB: {
+                  type: 'integer',
+                  description: 'Second year (between 2020 and 2024).',
+                },
+              },
+              required: ['yearA', 'yearB'],
+            },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'export_timelapse',
+            description:
+              'Export a Dynamic World timelapse video for a range of years.',
+            parameters: {
+              type: 'object',
+              properties: {
+                startYear: {
+                  type: 'integer',
+                  description: 'Start year (between 2020 and 2024).',
+                },
+                endYear: {
+                  type: 'integer',
+                  description: 'End year (between 2020 and 2024).',
+                },
+              },
+              required: ['startYear', 'endYear'],
+            },
+          },
+        },
+      ],
+      tool_choice: 'auto',
+      temperature: 0,
+    });
+
+    const choice = completion.choices[0];
+    const msg = choice.message;
+
+    console.log('Raw assistant message:', JSON.stringify(msg, null, 2));
+
+    // If the model decided to call a tool
+    if (msg.tool_calls && msg.tool_calls.length > 0) {
+      const toolCall = msg.tool_calls[0]; // we only use the first one
+      const toolName = toolCall.function.name;
+      let args = {};
+
+      try {
+        args = JSON.parse(toolCall.function.arguments || '{}');
+      } catch (e) {
+        console.error('Error parsing tool arguments:', e);
+      }
+
+      // Return a clean JSON tool call to the frontend
+      return res.json({
+        type: 'tool_call',
+        name: toolName,
+        arguments: args,
+      });
+    }
+
+    // Otherwise, just return plain text
+    return res.json({
+      type: 'text',
+      content: msg.content || 'I am not sure what to do.',
+    });
+  } catch (err) {
+    console.error('Error in /chat:', err);
+    res.status(500).json({ error: err.message || 'Server error' });
+  }
+});
+
+// Start server
+app.listen(port, () => {
+  console.log(`Server listening on port ${port}`);
 });
